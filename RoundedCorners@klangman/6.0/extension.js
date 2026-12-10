@@ -264,6 +264,7 @@ class RoundedCorners {
       this.settings.bind("corners-top",              "cornersTop",       refresh);
       this.settings.bind("corners-bottom",           "cornersBottom",    refresh);
       this.settings.bind("disable-maximized",        "disableMaximized", refresh);
+      this.settings.bind("disable-tiled",            "disableTiled",     refresh);
       this.settings.bind("windows-inclusion-list",   "inclusionList",    refresh);
       this.settings.bind("windows-exclusion-list",   "exclusionList",    refresh);
       this.settings.bind("border-mode",              "borderMode",       refresh);
@@ -540,7 +541,7 @@ class RoundedCorners {
       });
    }
 
-   // Watch a window's maximized/fullscreen state so its rounding can be removed and
+   // Watch a window's maximized/tiled/fullscreen state so its rounding can be removed and
    // restored as it changes. This is separate from the per-window rounding data, which
    // is removed while the window isn't rounded.
    _watchWindowState(metaWindow) {
@@ -551,6 +552,7 @@ class RoundedCorners {
          metaWindow.connect("notify::maximized-horizontally", update),
          metaWindow.connect("notify::maximized-vertically", update),
          metaWindow.connect("notify::fullscreen", update),
+         metaWindow.connect("notify::tile-mode", update),
          // Some toolkits set the window type after the window is mapped
          metaWindow.connect("notify::window-type", update),
          metaWindow.connect("unmanaged", () => this._unwatchWindowState(metaWindow)),
@@ -957,10 +959,14 @@ class RoundedCorners {
    _getSettings(metaWindow) {
       if (!ROUNDED_TYPES.includes(metaWindow.get_window_type()))
          return null;
-      // Never round fullscreen windows, and optionally not maximized ones
+      // Never round fullscreen windows, and optionally not maximized or tiled ones
       if (metaWindow.is_fullscreen())
          return null;
       if (this.disableMaximized && metaWindow.get_maximized() === Meta.MaximizeFlags.BOTH)
+         return null;
+      // Optionally not tiled ones (half or quarter screen), matching how Cinnamon squares
+      // the title bar of a tiled window
+      if (this.disableTiled && metaWindow.tile_mode !== undefined && metaWindow.tile_mode !== Meta.TileMode.NONE)
          return null;
 
       let ids = this._getWindowIds(metaWindow);

@@ -46,7 +46,8 @@
                 "corner-radius",
                 "corners-top",
                 "corners-bottom",
-                "disable-maximized"
+                "disable-maximized",
+                "disable-tiled"
             ]
         },
         "section-applications": {
@@ -159,6 +160,12 @@
         "description": "Don't round maximized windows",
         "default": true,
         "tooltip": "Removes the rounded corners, border and shadow while a window is maximized, and restores them when it is unmaximized. Fullscreen windows are never rounded."
+    },
+    "disable-tiled": {
+        "type": "switch",
+        "description": "Don't round tiled windows",
+        "default": true,
+        "tooltip": "Removes the rounded corners, border and shadow while a window is tiled to half or a quarter of the screen, and restores them when it is untiled."
     },
     "windows-inclusion-list": {
         "type": "list",
