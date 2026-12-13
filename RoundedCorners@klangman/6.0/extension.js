@@ -1090,12 +1090,34 @@ class RoundedCorners {
       return ids;
    }
 
-   // Does a list entry's "Application" field name this window? (case-insensitive, ".desktop" optional)
+   // Does a list entry's "Application" field name this window? Case-insensitive, ".desktop" optional.
+   // The name may use * (any run of characters) and ? (any one character) as wildcards; it has to
+   // match the whole id. Real ids never contain them, and a name used as-is still matches itself.
    _idMatches(application, ids) {
       if (!application)
          return false;
       let name = application.trim().toLowerCase();
-      return name.length > 0 && (ids.includes(name) || ids.includes(name.replace(/\.desktop$/, "")));
+      if (name.length === 0)
+         return false;
+      let bare = name.replace(/\.desktop$/, "");
+      if (!/[*?]/.test(name))
+         return ids.includes(name) || ids.includes(bare);
+      let pattern = this._getWildcardRegex(bare);
+      return ids.some(id => pattern.test(id));
+   }
+
+   // The compiled form of a wildcard name, cached as the lists are checked for every window on every refresh
+   _getWildcardRegex(name) {
+      if (!this._wildcardCache)
+         this._wildcardCache = new Map();
+      let regex = this._wildcardCache.get(name);
+      if (!regex) {
+         let body = name.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+         // ".desktop" stays optional, as for plain names
+         regex = new RegExp(`^${body}(?:\\.desktop)?$`);
+         this._wildcardCache.set(name, regex);
+      }
+      return regex;
    }
 
    // ---- Window picker ----
@@ -1240,7 +1262,11 @@ class RoundedCorners {
       }
       let ids = this._getWindowIds(metaWindow);
       let list = (this.settings.getValue(listKey) || []).map(entry => Object.assign({}, entry));
-      let existing = list.find(entry => this._idMatches(entry.application, ids));
+      // An entry naming this app, or failing that an enabled wildcard entry that already covers it.
+      // A disabled wildcard entry is left alone: enabling it could take in other apps as well.
+      let isWildcard = entry => /[*?]/.test(entry.application || "");
+      let existing = list.find(entry => !isWildcard(entry) && this._idMatches(entry.application, ids)) ||
+                     list.find(entry => isWildcard(entry) && entry.enabled && this._idMatches(entry.application, ids));
       let message;
       if (existing && existing.enabled) {
          Main.notify(this.metaData.name, messages.already.format(existing.application));

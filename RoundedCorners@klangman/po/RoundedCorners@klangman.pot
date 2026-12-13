@@ -209,7 +209,7 @@ msgid "Rounded Bottom"
 msgstr ""
 
 #. 6.0/settings-schema.json->windows-inclusion-list->tooltip
-msgid "Defines a list of application windows where rounded corner effects will be applied and what effects to apply. The \"Application\" field can be a WM_CLASS or a desktop file name."
+msgid "Defines a list of application windows where rounded corner effects will be applied and what effects to apply. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton."
 msgstr ""
 
 #. 6.0/settings-schema.json->windows-exclusion-list->description
@@ -221,7 +221,7 @@ msgid "Exclude"
 msgstr ""
 
 #. 6.0/settings-schema.json->windows-exclusion-list->tooltip
-msgid "Defines a list of application windows where rounded corner effects will NOT be applied. The \"Application\" field can be a WM_CLASS or a desktop file name."
+msgid "Defines a list of application windows where rounded corner effects will NOT be applied. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton."
 msgstr ""
 
 #. 6.0/settings-schema.json->pick-application-window->description
@@ -313,7 +313,7 @@ msgid "Colour (other)"
 msgstr ""
 
 #. 6.0/settings-schema.json->border-app-list->tooltip
-msgid "Gives particular applications their own border, overriding the settings above. The \"Application\" field can be a WM_CLASS or a desktop file name. Contrast is only used by Automatic, and the colours only by Custom: enter them as rgba(r,g,b,a), rgb(r,g,b) or #rrggbb. A colour left empty uses the matching colour above."
+msgid "Gives particular applications their own border, overriding the settings above. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton. Contrast is only used by Automatic, and the colours only by Custom: enter them as rgba(r,g,b,a), rgb(r,g,b) or #rrggbb. A colour left empty uses the matching colour above."
 msgstr ""
 
 #. 6.0/settings-schema.json->pick-border-window->tooltip

@@ -206,7 +206,7 @@
                 "default": false
             }
         ],
-        "tooltip": "Defines a list of application windows where rounded corner effects will be applied and what effects to apply. The \"Application\" field can be a WM_CLASS or a desktop file name.",
+        "tooltip": "Defines a list of application windows where rounded corner effects will be applied and what effects to apply. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton.",
         "default": []
     },
     "windows-exclusion-list": {
@@ -228,7 +228,7 @@
                 "default": ""
             }
         ],
-        "tooltip": "Defines a list of application windows where rounded corner effects will NOT be applied. The \"Application\" field can be a WM_CLASS or a desktop file name.",
+        "tooltip": "Defines a list of application windows where rounded corner effects will NOT be applied. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton.",
         "default": []
     },
     "pick-application-window": {
@@ -366,7 +366,7 @@
                 "color-chooser": "optional"
             }
         ],
-        "tooltip": "Gives particular applications their own border, overriding the settings above. The \"Application\" field can be a WM_CLASS or a desktop file name. Contrast is only used by Automatic, and the colours only by Custom. Click a colour in the list to change it. A colour set to Default uses the matching colour above.",
+        "tooltip": "Gives particular applications their own border, overriding the settings above. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton. Contrast is only used by Automatic, and the colours only by Custom. Click a colour in the list to change it. A colour set to Default uses the matching colour above.",
         "default": []
     },
     "pick-border-window": {
