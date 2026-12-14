@@ -5,6 +5,7 @@
             "page-general",
             "page-borders",
             "page-shadow",
+            "page-theme",
             "page-about"
         ],
         "page-general": {
@@ -28,6 +29,13 @@
             "title": "Shadows",
             "sections": [
                 "section-shadow"
+            ]
+        },
+        "page-theme": {
+            "type": "page",
+            "title": "Theme Corners",
+            "sections": [
+                "section-theme"
             ]
         },
         "page-about": {
@@ -100,6 +108,15 @@
                 "shadow-color-all-windows"
             ]
         },
+        "section-theme": {
+            "type": "section",
+            "title": "Remove the theme's rounding",
+            "keys": [
+                "note-theme",
+                "theme-override-understood",
+                "theme-override-enabled"
+            ]
+        },
         "section-about": {
             "type": "section",
             "title": "About Rounded Corners",
@@ -112,7 +129,7 @@
         "type": "custom",
         "file": "CustomWidgets.py",
         "widget": "Note",
-        "description": "Most themes round the top corners of title bars, and this extension can’t undo that. A radius smaller than the theme’s will leave a gap between the border/shadow and the window corners. See the <a href=\"https://github.com/klangman/CinnamonRoundedCorners\">Rounded Corners website</a> for how to override the theme’s rounding."
+        "description": "Most themes round the top corners of title bars themselves. A radius smaller than the theme’s will leave a gap between the border/shadow and the window corners. The <b>Theme Corners</b> tab can remove the theme’s rounding so that only this extension’s radius is used."
     },
     "note-borders": {
         "type": "custom",
@@ -487,6 +504,25 @@
         "dependency": "shadow-color-mode!=black",
         "default": false,
         "tooltip": "Off: only the focused window gets the coloured shadow, and unfocused windows get a normal black one. On: every window gets it, and every rainbow turns, which keeps the compositor busier."
+    },
+    "note-theme": {
+        "type": "custom",
+        "file": "CustomWidgets.py",
+        "widget": "Note",
+        "icon-name": "dialog-warning-symbolic",
+        "description": "Most themes round the top corners of windows themselves, and Rounded Corners can’t undo that on its own. The option below removes the theme’s rounding by adding a stylesheet to your personal GTK settings (<tt>~/.config/gtk-3.0/gtk.css</tt> and <tt>~/.config/gtk-4.0/gtk.css</tt>), so this extension’s radius is the only rounding. Please read the following before enabling it:\n\n• It changes <b>every</b> GTK application, and every window whose title bar Cinnamon draws (such as Qt applications like VLC), including windows this extension doesn’t round. Those windows will have square corners.\n• Applications only read these files when they start. Restart open applications, and Cinnamon for the title bars Cinnamon draws, after changing this option.\n• The theme’s window borders and shadows are removed as well. With some themes the area you can grab to resize a window gets thinner.\n• Flatpak applications are only affected if they are allowed to read <tt>~/.config/gtk-3.0</tt> or <tt>~/.config/gtk-4.0</tt>.\n• If your gtk.css is a link into a theme’s own files (some theme installers do this), it is left unchanged.\n• Turning this option off, or removing the extension, takes the stylesheet out again. Anything else in your gtk.css is never changed."
+    },
+    "theme-override-understood": {
+        "type": "checkbox",
+        "description": "I understand that this changes the look of all GTK applications",
+        "default": false
+    },
+    "theme-override-enabled": {
+        "type": "switch",
+        "description": "Remove the theme’s window corner rounding",
+        "dependency": "theme-override-understood",
+        "default": false,
+        "tooltip": "Adds an @import line to the top of ~/.config/gtk-3.0/gtk.css and ~/.config/gtk-4.0/gtk.css that loads a stylesheet squaring off GTK window corners and title bars. Restart applications to see the change."
     },
     "about-text": {
         "type": "custom",

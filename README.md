@@ -38,11 +38,17 @@ This extension requires Cinnamon 6.0 or better (i.e Mint 21.3 or better).
 
 ## Removing Theme's Rounded Corners:
 
-The **Rounded Corners** extension can <u>not</u> square off corners that are already rounded by the systems Applications Theme. 
+Most themes round the top corners of windows themselves, and the corner effect alone can <u>not</u> square off corners that the systems Applications Theme has already rounded.
 
-But you can override the theme's rounding using the files `~/.config/gtk-3.0/gtk.css` and `~/.config/gtk-4.0.gtk.css`. 
+The **Theme Corners** tab in the settings can remove the theme's rounding for you. After you tick the "I understand" box, it adds an `@import` line to the top of `~/.config/gtk-3.0/gtk.css` and `~/.config/gtk-4.0/gtk.css` that loads a generated stylesheet (`rounded-corners.css` in the same folders). Turning the option off, or removing the extension, takes it out again. Please be aware that:
 
-The CSS code below will remove the title bar rounding completely so that you can use the **Rounded Corners** extension to define whatever rounding you like, even a rounding radius that is less than the themes default radius. It also removes borders.
+- It affects **every** GTK application, and every window whose title bar Cinnamon draws (such as Qt applications like VLC under X11), including windows the extension doesn't round. Those windows will have square corners.
+- Applications only read gtk.css when they start, so restart open applications (and Cinnamon, for the title bars Cinnamon draws) after changing the option.
+- The theme's window borders and shadows are removed too. With some themes the area for grabbing a window edge to resize it gets thinner.
+- Flatpak applications are only affected if they are allowed to read those folders (i.e. `flatpak override --user --filesystem=xdg-config/gtk-3.0:ro --filesystem=xdg-config/gtk-4.0:ro`).
+- If your gtk.css is a link into a theme's own files (some theme installers do this), it is left unchanged.
+
+If you'd rather make the change yourself, add the CSS below to those files. If you already did this, there is no need to enable the option as well, and turning the option off won't remove your own CSS. It removes the title bar rounding completely so that you can use the **Rounded Corners** extension to define whatever rounding you like, even a rounding radius that is less than the themes default radius. It also removes borders.
 
 **<u>~/.config/gtk-3.0/gtk.css</u>**
 
