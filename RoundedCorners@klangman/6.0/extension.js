@@ -262,17 +262,18 @@ const THEME_CSS_MARKER = "/* Added by Rounded Corners */";
 const THEME_CSS_FILE = "rounded-corners.css";
 
 const THEME_CSS = {
-   "gtk-3.0": `/* Square off the title bars of GTK3 applications */
+   "gtk-3.0": `/* Only the corner radius is changed. The theme's borders and shadows are kept: the corner effect clips the
+ * client side shadow away on rounded windows anyway, and the 1px outline the theme draws with the decoration's
+ * box-shadow is what the "Match" border mode carries around the rounded corners. */
+
+/* Square off the title bars of GTK3 applications */
 headerbar, .titlebar {
    border-radius: 0px;
    border-top-left-radius: 0px;
    border-top-right-radius: 0px;
-   border: none;
-   box-shadow: none;
 }
 
-/* Window decorations only. Popups (combobox/menu dropdowns) and tooltips are skipped, their 1px border is drawn by
- * the decoration's box-shadow */
+/* Window decorations only. Popups (combobox/menu dropdowns) and tooltips keep the theme's rounding */
 window.csd:not(.popup):not(tooltip),
 window.csd:not(.popup):not(tooltip) > decoration,
 window.solid-csd > decoration,
@@ -281,7 +282,6 @@ window.ssd > decoration:backdrop {
    border-radius: 0px;
    border-top-left-radius: 0px;
    border-top-right-radius: 0px;
-   box-shadow: none;
 }
 `,
    "gtk-4.0": `/* Square off the windows of GTK4 (and libadwaita) applications */
