@@ -240,6 +240,45 @@ async function lookupThemeAccentColor(themeName, cancellable) {
 // The shadow-color-mode setting's values, as shadow.glsl's shadow_color_mode
 const SHADOW_COLOR_MODES = { black: 0, color: 1, gradient: 2, rainbow: 3 };
 
+// The fire effect's strength (0..1) at t (0..1 through its duration): it flares up quickly,
+// burns at full strength for a while, then dies down
+const FIRE_DIE_DOWN_START = 0.38;   // the die-down takes the last 62% of the duration
+const FIRE_FLARE_UP = 0.08;         // the flare-up takes the first 8%
+function fireAmount(t) {
+   if (t < FIRE_FLARE_UP)
+      return t / FIRE_FLARE_UP;
+   if (t < FIRE_DIE_DOWN_START)
+      return 1;
+   return fireDieDown((t - FIRE_DIE_DOWN_START) / (1 - FIRE_DIE_DOWN_START));
+}
+
+// How much of the fire is left at x (0..1 through the die-down)
+function fireDieDown(x) {
+   x = Math.min(1, Math.max(0, x));
+   return 1 - x * x * (3 - 2 * x);
+}
+
+// A window focused for the first time before it was rounded (e.g. still waiting for its first
+// frame) still gets its fire when it is rounded, if that happens within this long
+const FIRE_PENDING_MS = 15000;
+// Stop waiting for a burning window to appear on screen after this long
+const FIRE_WAIT_MS = 10000;
+
+// A Clutter.Timeline that emits "new-frame" on every frame until stopped. Newer Clutter drives
+// timelines from an actor's frame clock; older Clutter has no "actor" property and uses the master clock.
+function newFrameTimeline(onFrame) {
+   let props = { duration: 1000, repeat_count: -1 };
+   let timeline;
+   try {
+      timeline = new Clutter.Timeline(Object.assign({ actor: global.stage }, props));
+   } catch (e) {
+      timeline = new Clutter.Timeline(props);
+   }
+   timeline.connect("new-frame", onFrame);
+   timeline.start();
+   return timeline;
+}
+
 // Muffin's per-window shadow mode (MetaShadowMode: AUTO=0, FORCED_OFF=1, FORCED_ON=2)
 const SHADOW_MODE_FORCED_OFF = Meta.ShadowMode ? Meta.ShadowMode.FORCED_OFF : 1;
 
@@ -412,6 +451,13 @@ class RoundedCorners {
       this.settings.bind("shadow-glow",              "shadowGlow",       refresh);
       this.settings.bind("shadow-color-all-windows", "shadowColorAllWindows", refresh);
       this.settings.bind("shadow-rainbow-turn-time", "shadowRainbowTurnTime", () => this._updateRainbowAnimation());
+      // Read when a fire starts (or on each of its frames), so no refresh is needed
+      this.settings.bind("shadow-fire-mode",         "shadowFireMode");
+      this.settings.bind("shadow-fire-duration",     "shadowFireDuration");
+      this.settings.bind("shadow-fire-height",       "shadowFireHeight");
+      // Burning windows: compositor -> {start (s, null until on screen), created (s)}
+      this._fires = new Map();
+      this._fireTimeline = null;
       // Theme Corners page: the override only applies while its "I understand" box is ticked
       let themeCss = () => syncThemeCss(this._themeOverrideActive());
       this.settings.bind("theme-override-understood", "themeOverrideUnderstood", themeCss);
@@ -438,6 +484,10 @@ class RoundedCorners {
       this._windowTracker = Cinnamon.WindowTracker.get_default();
 
       this.windowWithFocus = global.display.get_focus_window();
+      this._fireLastFocus = this.windowWithFocus;
+      // The fire only greets newly opened windows: count the ones already open as focused before
+      for (let window of global.display.list_windows(0))
+         window._roundedCornersFocusedOnce = true;
 
       // Notifier for other extensions (e.g. Blur Cinnamon), see getRoundedCornersNotifier()
       this._notifier = getRoundedCornersNotifier();
@@ -527,6 +577,7 @@ class RoundedCorners {
 
    _onFocusChanged() {
       let window = global.display.get_focus_window();
+      this._fireFocusLost(window);
       if (window && window !== this.windowWithFocus) {
          if (this.windowWithFocus) {
             let compositor = this.windowWithFocus.get_compositor_private();
@@ -538,7 +589,158 @@ class RoundedCorners {
             this._setClip(window);
          this.windowWithFocus = window;
       }
+      // windowWithFocus ignores moments with nothing focused (e.g. a click on the desktop);
+      // the fire counts coming back from one as gaining focus
+      if (window && window !== this._fireLastFocus) {
+         let first = !window._roundedCornersFocusedOnce;
+         window._roundedCornersFocusedOnce = true;
+         // A window still burning (or dying down, which re-ignites) needs no new fire
+         if (!this._reigniteFire(window) &&
+             (this.shadowFireMode === "every" || (first && this.shadowFireMode === "new")))
+            this._fireOnFocus(window);
+      }
+      this._fireLastFocus = window;
       this._updateRainbowAnimation();
+   }
+
+   // Fire effect
+   //
+   // When a window gets focus (every time, or only the first time for a newly opened window, as
+   // the shadow-fire-mode setting says), flames burn around it for a few seconds over (or
+   // instead of) its shadow, then die down to the normal shadow. The shadow actor is enlarged to make
+   // room for the flames while the window burns. One timeline drives every burning window.
+
+   _fireEnabled() {
+      return !!(this.shadowEnabled && (this.shadowFireMode === "new" || this.shadowFireMode === "every"));
+   }
+
+   _fireOnFocus(metaWindow) {
+      if (!this._fireEnabled())
+         return;
+      let compositor = metaWindow.get_compositor_private();
+      if (compositor && compositor._roundedCornerData)
+         this._startFire(metaWindow);
+      else   // not rounded yet (e.g. waiting for its first frame): _roundWindow() starts it
+         metaWindow._roundedCornersFirePending = GLib.get_monotonic_time() / 1000;
+   }
+
+   _startFire(metaWindow) {
+      let compositor = metaWindow.get_compositor_private();
+      if (!this._fireEnabled() || !compositor || !compositor._roundedCornerData || this._fires.has(compositor))
+         return;
+      this._fires.set(compositor, { start: null, created: GLib.get_monotonic_time() / 1000000 });
+      this._setClip(metaWindow);   // make room for the flames
+      if (!this._fireTimeline)
+         this._fireTimeline = newFrameTimeline(() => this._onFireFrame());
+   }
+
+   // The flames' height in physical pixels (the setting is in logical pixels)
+   _fireHeight() {
+      let scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+      return Math.max(0, this.shadowFireHeight || 0) * scale;
+   }
+
+   _onFireFrame() {
+      let now = GLib.get_monotonic_time() / 1000000;
+      let duration = Math.max(0.5, this.shadowFireDuration || 2.5);
+      for (let [compositor, fire] of this._fires) {
+         let data = compositor._roundedCornerData;
+         if (!data || !data.shadowEffect || !this._fireEnabled()) {
+            // Unrounded or closed, or the fire was turned off
+            this._fires.delete(compositor);
+            if (data && data.shadowEffect) {
+               data.shadowEffect.setFire(null);
+               this._setClip(data.metaWindow);
+            }
+            continue;
+         }
+         // The fire starts once the window is actually on screen
+         if (fire.start === null && !fire.dying) {
+            if (!(compositor.visible && compositor.mapped)) {
+               if (now - fire.created > FIRE_WAIT_MS / 1000) {
+                  this._fires.delete(compositor);
+                  this._setClip(data.metaWindow);
+               }
+               continue;
+            }
+            fire.start = now;
+            fire.flameStart = now;   // the flames' motion; unlike start, never moved by a re-ignite
+         }
+         let amount, done;
+         if (fire.dying) {
+            // Lost focus while burning: a normal-length die-down from the strength it had then
+            let x = (now - fire.dying.start) / (duration * (1 - FIRE_DIE_DOWN_START));
+            done = x >= 1 || !(fire.dying.amount > 0);
+            amount = fire.dying.amount * fireDieDown(x);
+         } else {
+            let t = (now - fire.start) / duration;
+            done = t >= 1;
+            amount = fireAmount(t);
+         }
+         if (done) {
+            this._fires.delete(compositor);
+            data.shadowEffect.setFire(null);
+            this._setClip(data.metaWindow);   // back to the shadow's own size
+            continue;
+         }
+         fire.amount = amount;
+         data.shadowEffect.setFire({ amount: amount, time: now - fire.flameStart,
+                                     height: this._fireHeight(),
+                                     scale: St.ThemeContext.get_for_stage(global.stage).scale_factor });
+      }
+      if (this._fires.size === 0)
+         this._stopFireAnimation();
+   }
+
+   // A window that gets focus while its flames are dying down (after losing focus, or near the
+   // end of its fire) flares up again from their current strength and burns a full fire from
+   // there. Returns true if the window has a fire (dying or not), so no new one is needed.
+   _reigniteFire(metaWindow) {
+      let compositor = metaWindow.get_compositor_private();
+      let fire = compositor ? this._fires.get(compositor) : null;
+      if (!fire)
+         return false;
+      if (fire.start === null)
+         return true;   // not on screen yet; it starts as soon as it is
+      let now = GLib.get_monotonic_time() / 1000000;
+      let duration = Math.max(0.5, this.shadowFireDuration || 2.5);
+      let dyingDown = fire.dying || (now - fire.start) / duration >= FIRE_DIE_DOWN_START;
+      if (dyingDown) {
+         // Start partway into the flare-up, at the strength the flames have now
+         let amount = Math.min(1, Math.max(0, fire.amount ?? 0));
+         fire.start = now - amount * FIRE_FLARE_UP * duration;
+         fire.dying = null;
+      }
+      return true;
+   }
+
+   // A burning window that isn't the focused one any more goes straight into its die-down, from
+   // however strong its flames are now. focusWindow: the newly focused window (or null).
+   _fireFocusLost(focusWindow) {
+      if (!this._fires || this._fires.size === 0)
+         return;
+      let now = GLib.get_monotonic_time() / 1000000;
+      let duration = Math.max(0.5, this.shadowFireDuration || 2.5);
+      for (let [compositor, fire] of this._fires) {
+         let data = compositor._roundedCornerData;
+         if (!data || data.metaWindow === focusWindow || fire.dying)
+            continue;
+         if (fire.start === null) {
+            // Not on screen yet: nothing has burned, so just drop it (on the next frame)
+            fire.dying = { start: now, amount: 0 };
+         } else if ((now - fire.start) / duration < FIRE_DIE_DOWN_START) {
+            fire.dying = { start: now, amount: fire.amount ?? 0 };
+         }
+         // else it is already dying down on its own
+      }
+   }
+
+   _stopFireAnimation() {
+      if (this._fireTimeline) {
+         this._fireTimeline.stop();
+         this._fireTimeline.run_dispose();
+         this._fireTimeline = null;
+      }
    }
 
    // True if this window's shadow gets the chosen colour: always for the focused window,
@@ -573,16 +775,7 @@ class RoundedCorners {
    _updateRainbowAnimation() {
       let wanted = this._getRainbowWindows(false).length > 0;
       if (wanted && !this._rainbowTimeline) {
-         // Newer Clutter drives timelines from an actor's frame clock; older Clutter has no
-         // "actor" property and uses the master clock
-         let props = { duration: 1000, repeat_count: -1 };
-         try {
-            this._rainbowTimeline = new Clutter.Timeline(Object.assign({ actor: global.stage }, props));
-         } catch (e) {
-            this._rainbowTimeline = new Clutter.Timeline(props);
-         }
-         this._rainbowTimeline.connect("new-frame", () => this._onRainbowFrame());
-         this._rainbowTimeline.start();
+         this._rainbowTimeline = newFrameTimeline(() => this._onRainbowFrame());
       } else if (!wanted && this._rainbowTimeline) {
          this._stopRainbowAnimation();
       }
@@ -720,6 +913,8 @@ class RoundedCorners {
    disable() {
       this._endPick();
       this._stopRainbowAnimation();
+      this._stopFireAnimation();
+      this._fires.clear();
       // Stop watching for new windows, focus changes and settings changes
       this._signalManager.disconnectAllSignals();
       for (let waiting of [...this._waitingWindows])
@@ -875,6 +1070,14 @@ class RoundedCorners {
             this._setClip(metaWindow);
          });
          signalManager.connect(metaWindow, "focus", () => this._setClip(metaWindow) );
+
+         // Focused before it could be rounded: start its fire now
+         let pending = metaWindow._roundedCornersFirePending;
+         if (pending) {
+            metaWindow._roundedCornersFirePending = undefined;
+            if (GLib.get_monotonic_time() / 1000 - pending < FIRE_PENDING_MS)
+               this._startFire(metaWindow);
+         }
       }
    }
 
@@ -996,6 +1199,9 @@ class RoundedCorners {
       // re-allocated on every focus change), only its strength differs.
       let shadow = this._getShadowSettings(metaWindow);
       let margin = shadow.size > 0 ? Math.ceil(shadow.size + shadow.offsetY) + 2 : 0;
+      // A burning window's shadow actor also has to hold the flames
+      if (this._fires && this._fires.has(compositor))
+         margin = Math.max(margin, Math.ceil(this._fireHeight()) + 2);
       data.effect.updateTextureGeometry();
       // Make Clutter redraw the shadow area along with the window
       data.padding.setBox(clip[0] - margin, clip[1] - margin, clip[0] + clip[2] + margin, clip[1] + clip[3] + margin);
