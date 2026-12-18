@@ -497,6 +497,12 @@ class RoundedCorners {
       this._updateThemeAccentColor();
       //this._signalManager.connect(global.display, "grab-op-begin", this._onWindowGrabbed, this);
 
+      // Follow UI scale (and monitor layout) changes. The radius and the shadow's size and offset
+      // are scaled, and the edge gaps kept in each window's data were measured at the old scale.
+      this._scaleRefreshIds = [];
+      this._signalManager.connect(St.ThemeContext.get_for_stage(global.stage), "notify::scale-factor", this._onScaleChanged, this);
+      this._signalManager.connect(Main.layoutManager, "monitors-changed", this._onScaleChanged, this);
+
       // WindowTracker so we can map windows to application
       this._windowTracker = Cinnamon.WindowTracker.get_default();
 
@@ -560,6 +566,29 @@ class RoundedCorners {
          this._roundWindow(windows[i]);
       }
       this._updateRainbowAnimation();
+   }
+
+   // The UI scale or the monitors changed. Windows are reconfigured for the new scale over the
+   // next moments, and apps redraw at their own pace: while they do, a window's surface and buffer
+   // rect can disagree, so _setClip() keeps the edge gaps it measured at the old scale, and nothing
+   // fires once they agree again (until the window is next resized). Re-round every window once
+   // soon (new radius and shadow size) and again once things have settled (fresh edge gaps).
+   _onScaleChanged() {
+      this._cancelScaleRefresh();
+      for (let delay of [250, 1500]) {
+         let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+            this._scaleRefreshIds = this._scaleRefreshIds.filter(other => other !== id);
+            this._refreshAllWindows();
+            return GLib.SOURCE_REMOVE;
+         });
+         this._scaleRefreshIds.push(id);
+      }
+   }
+
+   _cancelScaleRefresh() {
+      for (let id of this._scaleRefreshIds || [])
+         GLib.source_remove(id);
+      this._scaleRefreshIds = [];
    }
 
    // The GTK theme changed: re-read its accent colour.
@@ -934,6 +963,7 @@ class RoundedCorners {
       this._fires.clear();
       // Stop watching for new windows, focus changes and settings changes
       this._signalManager.disconnectAllSignals();
+      this._cancelScaleRefresh();
       for (let waiting of [...this._waitingWindows])
          this._stopWaiting(waiting);
       if (this._themeChangeTimeoutId) {
