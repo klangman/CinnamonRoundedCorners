@@ -167,8 +167,9 @@ vec4 fire_color(vec2 pos, vec2 p, vec2 half_size, float d) {
     // In window-relative pixels, so the flames move with the window.
     float side = (len > 0.) ? abs(outside.x) / len : 0.;
     vec2 np = p / (26. * fire_scale);
-    // Sway across the flow direction
-    float sway = 0.35 * sin(fire_time * 1.7 + mix(p.y, p.x, side) / (40. * fire_scale));
+    // Sway across the flow direction. The phase must change smoothly around the corners:
+    // one that switched between y and x with the angle there would pull the flames into rays.
+    float sway = 0.35 * sin(fire_time * 1.7 + (p.x + p.y) / (40. * fire_scale));
     np += vec2(1. - side, side) * sway;
     // Offsets of the noise lookup; the pattern moves the opposite way
     vec2 flow_vertical = vec2(0., 1.);                      // flames rise
