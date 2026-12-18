@@ -102,14 +102,31 @@ function getRoundedCornersNotifier() {
    return notifier;
 }
 
-// Find the window's surface actor (the window's image). Don't assume it is the first
-// child: other extensions (e.g. Blur Cinnamon) may insert their own actors before it.
-function getSurfaceActor(compositor) {
+// All of a window's surface actors. On X11 there is one. On Wayland a window can also have
+// subsurfaces (e.g. Firefox draws its page content into one), and Muffin puts each one's actor
+// directly in the window actor, as a sibling of the main surface's actor rather than its child.
+// Don't assume they come first: other extensions (e.g. Blur Cinnamon) may insert their own
+// actors before them.
+function getSurfaceActors(compositor) {
    if (!compositor)
-      return null;
-   return compositor.get_children().find(child =>
+      return [];
+   return compositor.get_children().filter(child =>
       (Meta.SurfaceActor && child instanceof Meta.SurfaceActor) ||
-      child.constructor.name.includes("SurfaceActor")) || null;
+      child.constructor.name.includes("SurfaceActor"));
+}
+
+// Find the window's main surface actor (the one covering the buffer rect): the largest one.
+// Subsurfaces lie inside it, and unused ones are 0x0. On a tie the first (lowest) one wins.
+function getSurfaceActor(compositor) {
+   let main = null, mainArea = -1;
+   for (let surface of getSurfaceActors(compositor)) {
+      let area = surface.width * surface.height;
+      if (area > mainArea) {
+         main = surface;
+         mainArea = area;
+      }
+   }
+   return main;
 }
 
 // Some apps draw part of their own shadow/border inside the frame rect they report.
@@ -1028,11 +1045,16 @@ class RoundedCorners {
 
          compositor._roundedCornerData = { metaWindow: metaWindow, signalManager: signalManager, surface: surface, effect: cornerEffect, padding: paddingEffect,
                                            shadowActor: shadowActor, shadowEffect: shadowEffect,
-                                           radius: corner_radius, top: top, bottom: bottom, shaded: false, oldShadowMode: oldShadowMode };
+                                           radius: corner_radius, top: top, bottom: bottom, shaded: false, oldShadowMode: oldShadowMode,
+                                           subsurfaces: new Map() };
          this._setClip(metaWindow);
 
          // Add listeners for this window
          signalManager.connect(compositor, "destroy", () => this._unroundWindow(compositor) );
+         // Wayland subsurfaces come and go (Muffin rebuilds the window's surface actors when
+         // they do); each one that reaches a rounded corner needs a corner effect of its own
+         signalManager.connect(compositor, "actor-added", () => this._setClip(metaWindow) );
+         signalManager.connect(compositor, "actor-removed", () => this._setClip(metaWindow) );
          // notify::size follows the actor's real size, i.e. what the app has actually drawn.
          // size-changed fires earlier, as soon as Muffin asks for a new size; _setClip() then
          // keeps the old geometry until the surface catches up, so it is harmless, and it
@@ -1090,6 +1112,8 @@ class RoundedCorners {
       // Muffin can replace a window's surface actor; if so move the effect to the new one
       let surface = getSurfaceActor(compositor);
       if (surface && surface !== data.surface) {
+         // A former subsurface can become the main one: it gets the main effects instead
+         this._removeSubsurfaceEffect(data, surface);
          this._removeEffects(data);
          // If the old surface was destroyed with the effects on it, reattaching them would log
          // criticals (see effect_base.js), so use new ones where the old ones can be freed. The
@@ -1193,7 +1217,9 @@ class RoundedCorners {
                   rect.width - inset.left - inset.right, rect.height - inset.top - inset.bottom];
       data.effect.clip = clip;
       // The custom border colour depends on focus
-      data.effect.setBorder(this._getBorderSettings(metaWindow));
+      let border = this._getBorderSettings(metaWindow);
+      data.effect.setBorder(border);
+      this._syncSubsurfaces(metaWindow, data, clip, bottom, border);
 
       // Shadow: the same size for focused and unfocused windows (so its texture isn't
       // re-allocated on every focus change), only its strength differs.
@@ -1271,6 +1297,8 @@ class RoundedCorners {
             data.holdTimeoutId = 0;
          }
          this._removeEffects(data);
+         for (let sub of Array.from(data.subsurfaces.keys()))
+            this._removeSubsurfaceEffect(data, sub);
          // Back to the pools for the next window. The shadow effect is detached before its actor is
          // destroyed, so that it can be reused.
          CornerEffect.releaseCornerEffect(data.effect);
@@ -1340,6 +1368,91 @@ class RoundedCorners {
          if (actor)
             actor.remove_effect(effect);
       }
+   }
+
+   // Give the window's Wayland subsurfaces that reach a rounded corner a corner effect of their
+   // own, with the main surface's clip moved into their coordinates, and take it off the others.
+   // clip is relative to the main surface; bottom says whether the bottom corners are rounded.
+   _syncSubsurfaces(metaWindow, data, clip, bottom, border) {
+      let compositor = metaWindow.get_compositor_private();
+      let main = data.surface;
+      if (!compositor || !main)
+         return;
+      // Subsurfaces sit on top of the main surface, so the corners show the first one that
+      // reaches them. Only those need the (offscreen) effect; ones inside the window don't.
+      let reach = Math.ceil(data.radius) + BORDER_OUTSET + 1;
+      let corners = [];
+      if (data.top)
+         corners.push([clip[0], clip[1]], [clip[0] + clip[2] - reach, clip[1]]);
+      if (bottom)
+         corners.push([clip[0], clip[1] + clip[3] - reach], [clip[0] + clip[2] - reach, clip[1] + clip[3] - reach]);
+      // The shader can't sample the window's own edge where a subsurface's edge is (the clip runs
+      // past it), so "match" falls back to "automatic" there
+      let subBorder = Object.assign({}, border);
+      if (subBorder.mode === CornerEffect.BorderMode.MATCH)
+         subBorder.mode = CornerEffect.BorderMode.AUTO;
+
+      let keep = new Set();
+      for (let sub of getSurfaceActors(compositor)) {
+         if (sub === main)
+            continue;
+         // Position relative to the main surface
+         let x = Math.round(sub.x - main.x), y = Math.round(sub.y - main.y);
+         let w = Math.round(sub.width), h = Math.round(sub.height);
+         if (w <= 0 || h <= 0 || !sub.visible ||
+             !corners.some(([cx, cy]) => x < cx + reach && cx < x + w && y < cy + reach && cy < y + h))
+            continue;
+         keep.add(sub);
+         let entry = data.subsurfaces.get(sub);
+         if (!entry) {
+            let effect = CornerEffect.acquireCornerEffect( this.metaData.uuid, {radius: data.radius, corners_top: data.top, corners_bottom: bottom}, subBorder );
+            sub.add_effect_with_name( CORNER_EFFECT_NAME, effect );
+            let update = () => this._setClip(metaWindow);
+            entry = { effect: effect,
+                      ids: ["notify::x", "notify::y", "notify::size", "notify::visible"].map(name => sub.connect(name, update)) };
+            // The effect is still attached while "destroy" is emitted, so it can be detached
+            // and pooled here (once the actor is gone it couldn't be reused, see effect_base.js)
+            entry.ids.push(sub.connect("destroy", () => {
+               if (data.subsurfaces.get(sub) === entry) {
+                  data.subsurfaces.delete(sub);
+                  CornerEffect.releaseCornerEffect(entry.effect);
+               }
+            }));
+            data.subsurfaces.set(sub, entry);
+         }
+         let effect = entry.effect;
+         if (effect.corners_bottom !== bottom)
+            effect.corners_bottom = bottom;
+         effect.clip = [clip[0] - x, clip[1] - y, clip[2], clip[3]];
+         effect.setBorder(subBorder);
+         effect.updateTextureGeometry();
+      }
+      for (let sub of Array.from(data.subsurfaces.keys())) {
+         if (!keep.has(sub))
+            this._removeSubsurfaceEffect(data, sub);
+      }
+
+      // Muffin restacks the surface actors when it rebuilds them, which can push the shadow
+      // actor above the window. Keep it below the lowest surface.
+      let shadow = data.shadowActor;
+      if (shadow && shadow.get_parent() === compositor) {
+         let children = compositor.get_children();
+         let surfaces = getSurfaceActors(compositor);
+         let lowest = children.find(child => surfaces.includes(child));
+         if (lowest && children.indexOf(shadow) > children.indexOf(lowest))
+            compositor.set_child_below_sibling(shadow, lowest);
+      }
+   }
+
+   _removeSubsurfaceEffect(data, sub) {
+      let entry = data.subsurfaces ? data.subsurfaces.get(sub) : null;
+      if (!entry)
+         return;
+      data.subsurfaces.delete(sub);
+      for (let id of entry.ids)
+         sub.disconnect(id);
+      // Detaches it from the subsurface and pools it (or drops it, see effect_base.js)
+      CornerEffect.releaseCornerEffect(entry.effect);
    }
 
    // The shadow settings in the form CornerEffect.setShadow() expects
