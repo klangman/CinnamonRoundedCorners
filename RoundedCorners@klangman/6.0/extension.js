@@ -31,6 +31,7 @@ const GLib           = imports.gi.GLib;
 const GObject        = imports.gi.GObject;
 const Gio            = imports.gi.Gio;
 const Gettext        = imports.gettext;
+const ModalDialog    = imports.ui.modalDialog;
 
 const UUID = "RoundedCorners@klangman";
 
@@ -438,6 +439,11 @@ class RoundedCorners {
       this.settings = new Settings.ExtensionSettings(this, this.metaData.uuid);
       // Save the version number to the settings so that the About page can read it
       this.settings.setValue("ext-version", this.metaData.version);
+      // "Colour every window's shadow" (a switch) became "Windows with the coloured shadow"
+      if (this.settings.getValue("shadow-color-all-windows")) {
+         this.settings.setValue("shadow-color-windows", "all");
+         this.settings.setValue("shadow-color-all-windows", false);
+      }
       // Any change to a setting re-evaluates every window
       let refresh = () => this._refreshAllWindows();
       this.settings.bind("auto-include",             "autoInclude",      refresh);
@@ -466,7 +472,7 @@ class RoundedCorners {
       this.settings.bind("shadow-color-2",           "shadowColor2",     refresh);
       this.settings.bind("shadow-gradient-angle",    "shadowGradientAngle", refresh);
       this.settings.bind("shadow-glow",              "shadowGlow",       refresh);
-      this.settings.bind("shadow-color-all-windows", "shadowColorAllWindows", refresh);
+      this.settings.bind("shadow-color-windows",     "shadowColorWindows", refresh);
       this.settings.bind("shadow-rainbow-turn-time", "shadowRainbowTurnTime", () => this._updateRainbowAnimation());
       // Read when a fire starts (or on each of its frames), so no refresh is needed
       this.settings.bind("shadow-fire-mode",         "shadowFireMode");
@@ -515,6 +521,10 @@ class RoundedCorners {
       // Notifier for other extensions (e.g. Blur Cinnamon), see getRoundedCornersNotifier()
       this._notifier = getRoundedCornersNotifier();
       this._notifier.enabled = true;
+
+      // Cinnamon's own popups (password/keyring/Wi-Fi prompts, log out...) aren't windows
+      this._dialogShadows = new Set();
+      this._hookModalDialogs();
 
       // Round any existing windows that should be rounded
       this._refreshAllWindows();
@@ -565,6 +575,165 @@ class RoundedCorners {
          this._watchWindowState(windows[i]);
          this._roundWindow(windows[i]);
       }
+      if (this._dialogShadows)
+         for (let data of this._dialogShadows)
+            this._updateDialogShadow(data);
+      this._updateRainbowAnimation();
+   }
+
+   // ---- Shadows for Cinnamon's modal dialogs ----------------------------------------------
+   // Polkit, keyring and Wi-Fi password prompts, the log out dialog etc. are drawn by Cinnamon
+   // itself (ModalDialog), not as windows, so they never reach _roundWindow(). Wrap
+   // ModalDialog.open() to put the same shadow actor + ShadowEffect behind the dialog box.
+
+   _hookModalDialogs() {
+      let proto = ModalDialog.ModalDialog.prototype;
+      let orig = proto.open;
+      let wrapper = function (...args) {
+         let result = orig.apply(this, args);
+         // Once unhooked (but left in place under someone else's wrapper) this is a pass-through
+         if (result && wrapper.extension) {
+            try {
+               wrapper.extension._addDialogShadow(this);
+            } catch (e) {
+               global.logError(`${UUID}: failed to add a dialog shadow: ${e}`);
+            }
+         }
+         return result;
+      };
+      wrapper.extension = this;
+      proto.open = wrapper;
+      this._origDialogOpen = orig;
+      this._dialogOpenWrapper = wrapper;
+   }
+
+   _unhookModalDialogs() {
+      let proto = ModalDialog.ModalDialog.prototype;
+      if (this._dialogOpenWrapper) {
+         this._dialogOpenWrapper.extension = null;
+         // Only put the original back if nobody has wrapped open() on top of ours since,
+         // otherwise their wrapper would be dropped; ours stays in their chain, doing nothing
+         if (proto.open === this._dialogOpenWrapper)
+            proto.open = this._origDialogOpen;
+         this._dialogOpenWrapper = null;
+         this._origDialogOpen = null;
+      }
+      if (this._dialogShadows) {
+         for (let data of [...this._dialogShadows])
+            this._removeDialogShadow(data);
+      }
+   }
+
+   // Dialogs get the coloured shadow whatever "Windows with the coloured shadow" says: they
+   // always need attention and always have the keyboard focus.
+   _dialogWantsShadow() {
+      return this.shadowEnabled && this.shadowColorMode !== "black";
+   }
+
+   _addDialogShadow(dialog) {
+      if (dialog._roundedCornersShadow || !this._dialogWantsShadow())
+         return;
+      let box = dialog.dialogLayout ? dialog.dialogLayout._dialog : null;
+      if (!box || !dialog._backgroundBin)
+         return;
+      let actor = new Clutter.Actor({ reactive: false });
+      actor.set_background_color(new Clutter.Color({ red: 0, green: 0, blue: 0, alpha: 255 }));
+      let effect = CornerEffect.acquireShadowEffect(this.metaData.uuid);
+      actor.add_effect_with_name(SHADOW_EFFECT_NAME, effect);
+      // ModalDialog is a fixed layout. The Lightbox lowers new children below its shade, so put the
+      // shadow right below the dialog's background bin, which the lightbox keeps above the shade.
+      dialog.add_child(actor);
+      dialog.set_child_below_sibling(actor, dialog._backgroundBin);
+      actor.hide();
+      let data = { dialog: dialog, box: box, shadowActor: actor, shadowEffect: effect, laterId: 0 };
+      // The box's allocation is relative to its parent: also follow the background bin, which
+      // the dialog's MonitorConstraint moves (to the current monitor on every open, or when the
+      // work area changes), and update once more when the open animation is done
+      let queue = () => this._queueDialogShadowUpdate(data);
+      data.allocId = box.connect("notify::allocation", queue);
+      data.binAllocId = dialog._backgroundBin.connect("notify::allocation", queue);
+      data.openedId = dialog.connect("opened", queue);
+      data.closedId = dialog.connect("closed", () => this._removeDialogShadow(data));
+      data.destroyId = dialog.connect("destroy", () => this._removeDialogShadow(data));
+      dialog._roundedCornersShadow = data;
+      this._dialogShadows.add(data);
+      this._queueDialogShadowUpdate(data);
+      this._updateRainbowAnimation();
+   }
+
+   // Allocation changes arrive during layout; move the shadow just before the next redraw
+   _queueDialogShadowUpdate(data) {
+      if (data.laterId)
+         return;
+      data.laterId = Meta.later_add(Meta.LaterType.BEFORE_REDRAW, () => {
+         data.laterId = 0;
+         this._updateDialogShadow(data);
+         return GLib.SOURCE_REMOVE;
+      });
+   }
+
+   _updateDialogShadow(data) {
+      if (!data.shadowActor)
+         return;
+      if (!this._dialogWantsShadow()) {
+         data.shadowActor.hide();
+         return;
+      }
+      let [bx, by] = data.box.get_transformed_position();
+      let [bw, bh] = data.box.get_transformed_size();
+      let [dx, dy] = data.dialog.get_transformed_position();
+      if (!(bw > 0 && bh > 0)) {
+         data.shadowActor.hide();
+         return;
+      }
+      let radius = 6;
+      try {
+         radius = data.box.get_theme_node().get_border_radius(St.Corner.TOPLEFT);
+      } catch (e) {}
+      let scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+      let shadow = Object.assign({
+         size: this.shadowSize * scale,
+         opacity: this.shadowOpacity / 100,
+         offsetY: this.shadowOffset * scale,
+      }, this._getColorParams());
+      let margin = shadow.size > 0 ? Math.ceil(shadow.size + shadow.offsetY) + 2 : 0;
+      if (margin <= 0) {
+         data.shadowActor.hide();
+         return;
+      }
+      let x = Math.round(bx - dx), y = Math.round(by - dy), w = Math.round(bw), h = Math.round(bh);
+      let width = w + 2 * margin, height = h + 2 * margin;
+      data.shadowActor.set_position(x - margin, y - margin);
+      data.shadowActor.set_size(width, height);
+      // radius is in physical pixels here, ShadowEffect multiplies by scale itself
+      data.shadowEffect.update(width, height, [margin, margin, margin + w, margin + h],
+                               Object.assign({ radius: radius / scale, top: true, bottom: true, cutoutInset: 1 }, shadow));
+      let wasVisible = data.shadowActor.visible;
+      data.shadowActor.show();
+      // The rainbow timeline only counts visible shadows, so start it once this one shows
+      if (!wasVisible)
+         this._updateRainbowAnimation();
+   }
+
+   _removeDialogShadow(data) {
+      if (!this._dialogShadows || !this._dialogShadows.has(data))
+         return;
+      this._dialogShadows.delete(data);
+      if (data.laterId) {
+         Meta.later_remove(data.laterId);
+         data.laterId = 0;
+      }
+      for (let [obj, id] of [[data.box, data.allocId], [data.dialog._backgroundBin, data.binAllocId], [data.dialog, data.openedId],
+                             [data.dialog, data.closedId], [data.dialog, data.destroyId]]) {
+         try { if (id) obj.disconnect(id); } catch (e) {}
+      }
+      // Release the effect before destroying its actor (see corner.js releaseShadowEffect())
+      CornerEffect.releaseShadowEffect(data.shadowEffect);
+      try { data.shadowActor.destroy(); } catch (e) {}
+      data.shadowActor = null;
+      data.shadowEffect = null;
+      if (data.dialog)
+         delete data.dialog._roundedCornersShadow;
       this._updateRainbowAnimation();
    }
 
@@ -789,26 +958,50 @@ class RoundedCorners {
       }
    }
 
-   // True if this window's shadow gets the chosen colour: always for the focused window,
-   // and for every window if "Colour every window's shadow" is on. Others get a black shadow.
+   // True if this window's shadow gets the chosen colour, per "Windows with the coloured shadow":
+   // the focused window, every window, or only dialogs that need attention (focused or not).
+   // Others get a black shadow.
    _hasColorShadow(metaWindow) {
-      return this.shadowColorMode !== "black" && (this.shadowColorAllWindows || this._isFocused(metaWindow));
+      if (this.shadowColorMode === "black")
+         return false;
+      switch (this.shadowColorWindows) {
+         case "all":       return true;
+         case "attention": return this._needsAttention(metaWindow);
+         default:          return this._isFocused(metaWindow);
+      }
    }
 
-   // The rounding data of the windows whose rainbow shadow should turn: the focused window,
-   // or every coloured window if "Colour every window's shadow" is on.
+   // Popup dialogs that are waiting on the user: file pickers, save/open prompts, password and
+   // keyring prompts, confirmations. These are the windows of dialog type.
+   _needsAttention(metaWindow) {
+      let type = metaWindow.get_window_type();
+      return type === Meta.WindowType.DIALOG || type === Meta.WindowType.MODAL_DIALOG;
+   }
+
+   // The rounding data of the windows (and Cinnamon dialogs) whose rainbow shadow should turn:
+   // every one with a coloured shadow (see _hasColorShadow()).
    // visibleOnly: leave out windows that aren't on screen (minimized, on another workspace).
    _getRainbowWindows(visibleOnly) {
       if (!this.shadowEnabled || this.shadowColorMode !== "rainbow" || !(this.shadowRainbowTurnTime > 0))
          return [];
-      let windows = this.shadowColorAllWindows ? global.display.list_windows(0) : [global.display.get_focus_window()];
+      let windows = this.shadowColorWindows === "all" || this.shadowColorWindows === "attention"
+         ? global.display.list_windows(0) : [global.display.get_focus_window()];
       let result = [];
       for (let window of windows) {
+         if (!window || !this._hasColorShadow(window))
+            continue;
          let compositor = window ? window.get_compositor_private() : null;
          let data = compositor ? compositor._roundedCornerData : null;
          if (!data || !data.shadowEffect || !data.shadowActor || !data.shadowActor.visible)
             continue;
          if (visibleOnly && !(compositor.visible && compositor.mapped))
+            continue;
+         result.push(data);
+      }
+      for (let data of this._dialogShadows || []) {
+         if (!data.shadowEffect || !data.shadowActor || !data.shadowActor.visible)
+            continue;
+         if (visibleOnly && !data.shadowActor.mapped)
             continue;
          result.push(data);
       }
@@ -927,8 +1120,12 @@ class RoundedCorners {
          metaWindow.connect("notify::maximized-vertically", update),
          metaWindow.connect("notify::fullscreen", update),
          metaWindow.connect("notify::tile-mode", update),
-         // Some toolkits set the window type after the window is mapped
-         metaWindow.connect("notify::window-type", update),
+         // Some toolkits set the window type after the window is mapped. The shadow colour can
+         // depend on the type ("Only dialogs that need attention"), so redo it too.
+         metaWindow.connect("notify::window-type", () => {
+            this._updateWindow(metaWindow);
+            this._setClip(metaWindow);
+         }),
          metaWindow.connect("unmanaged", () => this._unwatchWindowState(metaWindow)),
       ];
    }
@@ -961,6 +1158,7 @@ class RoundedCorners {
       this._stopRainbowAnimation();
       this._stopFireAnimation();
       this._fires.clear();
+      this._unhookModalDialogs();
       // Stop watching for new windows, focus changes and settings changes
       this._signalManager.disconnectAllSignals();
       this._cancelScaleRefresh();
@@ -1495,7 +1693,9 @@ class RoundedCorners {
       let scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
       return {
          size: this.shadowSize * scale,
-         opacity: (focused ? this.shadowOpacity : this.shadowUnfocusedOpacity) / 100,
+         // A dialog that needs attention keeps the full opacity so it stands out while unfocused
+         opacity: (focused || (this.shadowColorWindows === "attention" && this._hasColorShadow(metaWindow))
+                   ? this.shadowOpacity : this.shadowUnfocusedOpacity) / 100,
          offsetY: this.shadowOffset * scale,
          ...this._getShadowColorSettings(metaWindow)
       };
@@ -1505,6 +1705,11 @@ class RoundedCorners {
    _getShadowColorSettings(metaWindow) {
       if (!this._hasColorShadow(metaWindow))
          return { colorMode: 0, glow: 0 };
+      return this._getColorParams();
+   }
+
+   // The chosen shadow colour, as CornerEffect.setShadow() expects it
+   _getColorParams() {
       return {
          colorMode: SHADOW_COLOR_MODES[this.shadowColorMode] ?? 0,
          color1: tryParseColor(this.shadowColor) || [0, 0, 0, 1],
