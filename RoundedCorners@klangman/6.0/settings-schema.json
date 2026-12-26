@@ -104,7 +104,7 @@
                 "shadow-gradient-angle",
                 "shadow-glow",
                 "shadow-rainbow-turn-time",
-                "shadow-color-all-windows",
+                "shadow-color-windows",
                 "shadow-fire-mode",
                 "shadow-fire-duration",
                 "shadow-fire-height"
@@ -492,12 +492,22 @@
         "units": "seconds",
         "tooltip": "How long the rainbow takes to go once around the window. 0 keeps it still."
     },
-    "shadow-color-all-windows": {
-        "type": "switch",
-        "description": "Colour every window's shadow",
+    "shadow-color-windows": {
+        "type": "combobox",
+        "description": "Windows with the coloured shadow",
         "dependency": "shadow-color-mode!=black",
+        "default": "focused",
+        "options": {
+            "Only the focused window": "focused",
+            "Every window": "all",
+            "Only dialogs that need attention": "attention"
+        },
+        "tooltip": "Only the focused window: unfocused windows get a normal black shadow. Every window: every rainbow turns, which keeps the compositor busier. Only dialogs that need attention: popup dialogs such as file pickers, save prompts and password prompts keep the coloured shadow even when unfocused, and other windows get a black one. Cinnamon's own dialogs (password prompts, log out) get the coloured shadow with every choice."
+    },
+    "shadow-color-all-windows": {
+        "type": "generic",
         "default": false,
-        "tooltip": "Off: only the focused window gets the coloured shadow, and unfocused windows get a normal black one. On: every window gets it, and every rainbow turns, which keeps the compositor busier."
+        "comment": "Replaced by shadow-color-windows, kept so enable() can carry an old 'on' over to 'all'"
     },
     "shadow-fire-mode": {
         "type": "combobox",
