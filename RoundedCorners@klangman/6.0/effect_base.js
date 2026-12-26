@@ -74,6 +74,10 @@ function _noteSetActor(effect, actor) {
     if (effect._effect_base_attached && effect.get_actor() === null)
         effect._effect_base_orphaned = true;
     effect._effect_base_attached = !!actor;
+    // ClutterOffscreenEffect drops its framebuffer here and makes a new one at the next paint, even at the
+    // same size. Match no size, so that extendOffscreenViewport() (corner.js) sees it as a new one.
+    if (effect._fbWidth)
+        effect._fbWidth = -1;
 }
 
 // True if the effect's actor was destroyed while the effect was attached to it
@@ -99,11 +103,18 @@ const GlslEffectBase = USE_GLSL_EFFECT ? GObject.registerClass({
     }
 
     // Uniforms are kept here and applied at paint time, like ShaderEffect does, because property setters
-    // run during construction, before GLSLEffect has created this instance's pipeline.
+    // run during construction, before GLSLEffect has created this instance's pipeline. The pipeline keeps
+    // what it was given, so only values that changed since the last paint are waiting in _effect_base_dirty.
     set_uniform_value(name, value) {
-        if (!this._effect_base_uniforms)
+        if (!this._effect_base_uniforms) {
             this._effect_base_uniforms = new Map();
-        this._effect_base_uniforms.set(name, Number(value));
+            this._effect_base_dirty = new Set();
+        }
+        value = Number(value);
+        if (this._effect_base_uniforms.get(name) === value)
+            return;
+        this._effect_base_uniforms.set(name, value);
+        this._effect_base_dirty.add(name);
     }
 
     // Replace GLSLEffect's blend on this instance's pipeline (each instance has its own copy)
@@ -139,13 +150,15 @@ const GlslEffectBase = USE_GLSL_EFFECT ? GObject.registerClass({
     vfunc_paint_target(...params) {
         if (!this._effect_base_blend_done)
             this._effectBaseSetBlend();
-        if (this._effect_base_uniforms && this.constructor._effect_base_renamed) {
-            for (let [name, value] of this._effect_base_uniforms) {
+        if (this._effect_base_dirty && this._effect_base_dirty.size > 0 && this.constructor._effect_base_renamed) {
+            for (let name of this._effect_base_dirty) {
+                let value = this._effect_base_uniforms.get(name);
                 let location = this._effectBaseUniformLocation(name);
                 // -1: the shader doesn't use this uniform (or the compiler optimized it out)
                 if (location >= 0)
                     this.set_uniform_float(location, 1, [value]);
             }
+            this._effect_base_dirty.clear();
         }
         super.vfunc_paint_target(...params);
     }

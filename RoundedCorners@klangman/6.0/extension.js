@@ -299,6 +299,14 @@ function newFrameTimeline(onFrame) {
 // Muffin's per-window shadow mode (MetaShadowMode: AUTO=0, FORCED_OFF=1, FORCED_ON=2)
 const SHADOW_MODE_FORCED_OFF = Meta.ShadowMode ? Meta.ShadowMode.FORCED_OFF : 1;
 
+// Muffin 6.7.7+ on Wayland: with "Disable compositing for full-screen windows" on, Muffin checks on every
+// paint whether the top window can be scanned out directly, and takes every child of its window actor for a
+// MetaSurfaceActor (meta_window_actor_wayland_get_scanout_candidate()). Our shadow actor isn't one, so that
+// reads invalid memory and crashes Cinnamon. Inhibiting unredirection makes Muffin skip the check. It is
+// counted, so each shadow actor holds one inhibit for as long as it is in a window actor. The cost is that
+// full-screen windows are composited while any window is rounded.
+const INHIBIT_SCANOUT = Meta.is_wayland_compositor() && !!Meta.disable_unredirect_for_display;
+
 // The window types that get a frame and can be rounded (and picked in the window picker).
 // Everything else (docks, the desktop, menus, tooltips, notifications, splash screens...) is left alone.
 const ROUNDED_TYPES = [Meta.WindowType.NORMAL, Meta.WindowType.DIALOG,
@@ -1053,6 +1061,13 @@ class RoundedCorners {
          shadowActor.set_background_color(new Clutter.Color({ red: 0, green: 0, blue: 0, alpha: 255 }));
          let shadowEffect = CornerEffect.acquireShadowEffect(this.metaData.uuid);
          shadowActor.add_effect_with_name( SHADOW_EFFECT_NAME, shadowEffect );
+         if (INHIBIT_SCANOUT) {
+            // Counted by Muffin: this releases only this window's hold, and scanout stays blocked until
+            // every rounded window has released its own. The actor is destroyed by _unroundWindow(), or
+            // along with the window actor.
+            Meta.disable_unredirect_for_display(global.display);
+            shadowActor.connect("destroy", () => Meta.enable_unredirect_for_display(global.display));
+         }
          compositor.insert_child_at_index(shadowActor, 0);
 
          // Turn off Muffin's shadow for this window: it doesn't follow the rounded
@@ -1170,9 +1185,8 @@ class RoundedCorners {
       let buffer = metaWindow.get_buffer_rect();
       // The gap between the buffer and frame rects on each side (invisible borders or a
       // client-side shadow). It doesn't change while the window is being resized.
-      let edges = { left: frame.x - buffer.x, top: frame.y - buffer.y,
-                    right: buffer.x + buffer.width - (frame.x + frame.width),
-                    bottom: buffer.y + buffer.height - (frame.y + frame.height) };
+      let shaded = metaWindow.is_shaded();
+      let edges = this._getEdges(metaWindow, frame, buffer);
       // The frame and buffer rects are the geometry Muffin has asked for, and they change as
       // soon as the mouse moves during a resize. The surface still shows the last frame the app
       // drew, at its old size and position, until the app catches up. Size the clip from the
@@ -1201,14 +1215,14 @@ class RoundedCorners {
              surfaceWidth !== data.holdSize[0] || surfaceHeight !== data.holdSize[1])
             data.holdEdges = false;
       }
-      if ((sizeMatches && !data.holdEdges) || !data.edges) {
+      // Keep the unshaded gaps while the window is shaded, ready for when it is unshaded
+      if ((sizeMatches && !data.holdEdges && !shaded) || !data.edges) {
          data.edges = edges;
          // The size of the frame in the picture these gaps belong to
          data.frameSize = [frame.width, frame.height];
       }
       // A shaded window keeps its full-size frame rect, but only its title bar is shown
       // (the surface shrinks to it). The bottom of a shaded title bar is square.
-      let shaded = metaWindow.is_shaded();
       let rect;
       if (shaded) {
          rect = { x: edges.left, y: edges.top, width: frame.width,
@@ -1291,10 +1305,20 @@ class RoundedCorners {
       let old = data.edges;
       let frame = metaWindow.get_frame_rect();
       let buffer = metaWindow.get_buffer_rect();
-      if (!old || old.left !== frame.x - buffer.x || old.top !== frame.y - buffer.y ||
-          old.right !== buffer.x + buffer.width - (frame.x + frame.width) ||
-          old.bottom !== buffer.y + buffer.height - (frame.y + frame.height))
+      let edges = this._getEdges(metaWindow, frame, buffer);
+      if (!old || old.left !== edges.left || old.top !== edges.top ||
+          old.right !== edges.right || old.bottom !== edges.bottom)
          this._setClip(metaWindow);
+   }
+
+   // The gaps between a window's buffer and visible frame on each side. A shaded window's frame
+   // rect stays full-size while its buffer shrinks to the title bar, so its bottom gap has to be
+   // measured from the shaded height (from the frame rect it would be hugely negative).
+   _getEdges(metaWindow, frame, buffer) {
+      let height = metaWindow.is_shaded() ? this._getShadedHeight(metaWindow, frame, buffer) : frame.height;
+      return { left: frame.x - buffer.x, top: frame.y - buffer.y,
+               right: buffer.x + buffer.width - (frame.x + frame.width),
+               bottom: buffer.y + buffer.height - (frame.y + height) };
    }
 
    // The visible height of a shaded window: its title bar plus the frame's visible bottom
@@ -1810,10 +1834,12 @@ function pickWindow(listKey) {
       roundedCorners.pickWindow(listKey);
 }
 
-// The Applications section has a single picker button with no "dependency" that adds to whichever
-// list is showing. A button that depends on "auto-include", in a section where every row has a
-// dependency, isn't drawn after toggling "auto-include" on (python-xapp's SettingsSection hides
-// the section's frame mid-animation and the last revealer is left unmapped).
+// The picker buttons are in the toolbars of the lists (see PICK_BUTTONS in CustomWidgets.py). The
+// inclusion and exclusion lists share a callback, which adds to whichever list is showing.
+// Keep "applications-label" (or some other row with no "dependency") in their section of the settings
+// schema: in a section where every row has a dependency, the last row may not be drawn after toggling
+// "auto-include" on (python-xapp's SettingsSection hides the section's frame mid-animation and the
+// last revealer is left unmapped).
 const Callbacks = {
    on_pick_application_window: () => {
       if (roundedCorners && roundedCorners.autoInclude)

@@ -64,7 +64,7 @@
             "keys": [
                 "windows-inclusion-list",
                 "windows-exclusion-list",
-                "pick-application-window"
+                "applications-label"
             ]
         },
         "section-border": {
@@ -85,8 +85,7 @@
             "type": "section",
             "title": "Application borders",
             "keys": [
-                "border-app-list",
-                "pick-border-window"
+                "border-app-list"
             ]
         },
         "section-shadow": {
@@ -251,11 +250,9 @@
         "tooltip": "Defines a list of application windows where rounded corner effects will NOT be applied. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton.",
         "default": []
     },
-    "pick-application-window": {
-        "type": "button",
-        "description": "Pick a window to add…",
-        "callback": "on_pick_application_window",
-        "tooltip": "Click this, then click any window to add its application to the list above (the exclusion list when windows are rounded by default, otherwise the inclusion list). Press Esc or right-click to cancel."
+    "applications-label": {
+        "type": "label",
+        "description": "Applications can be named by WM_CLASS or desktop file name. Use * and ? as wildcards."
     },
     "border-mode": {
         "type": "combobox",
@@ -388,12 +385,6 @@
         ],
         "tooltip": "Gives particular applications their own border, overriding the settings above. The \"Application\" field can be a WM_CLASS or a desktop file name. It may use * as a wildcard (and ? for a single character), e.g. steam_app_* for every game run through Proton. Contrast is only used by Automatic, and the colours only by Custom. Click a colour in the list to change it. A colour set to Default uses the matching colour above.",
         "default": []
-    },
-    "pick-border-window": {
-        "type": "button",
-        "description": "Pick a window to add…",
-        "callback": "on_pick_border_window",
-        "tooltip": "Click this, then click any window to add its application to the application border list. Press Esc or right-click to cancel."
     },
     "shadow-enabled": {
         "type": "switch",

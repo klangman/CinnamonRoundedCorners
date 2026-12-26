@@ -108,36 +108,48 @@ function cancelFramebufferGC() {
     fbGcForced = false;
 }
 
-// True if the actor's paint box (what ClutterOffscreenEffect sizes its texture from) is inside the stage,
-// in which case extendOffscreenViewport() has nothing to do. Rounded outwards like the offscreen effect;
-// touching the stage edge exactly still counts as inside.
-function actorInsideStage(actor) {
+// True if the actor's offscreen texture fits in the stage-sized viewport ClutterOffscreenEffect sets up, in
+// which case extendOffscreenViewport() has nothing to do. Only the size matters, not where the actor is on
+// the stage: the offscreen paint is always translated to the texture's own origin, and the viewport starts
+// at 0, 0 (Muffin 6.7.1+) or at the padding, 2px or so in (older ones). The slack is more than the padding
+// Clutter adds to the texture (see fboGeometry()).
+const TEXTURE_PADDING_SLACK = 8;
+function textureFitsStage(actor) {
     let stage = actor.get_stage();
-    if (!stage)
-        return false;
-    let [ok, box] = actor.get_paint_box();
-    if (!ok)
-        return false;
-    return Math.floor(box.x1) >= 0 && Math.floor(box.y1) >= 0 &&
-           Math.ceil(box.x2) <= stage.width && Math.ceil(box.y2) <= stage.height;
+    return !!stage && actor.width + TEXTURE_PADDING_SLACK <= stage.width &&
+                      actor.height + TEXTURE_PADDING_SLACK <= stage.height;
 }
-// actor (the effect's actor): when its paint box lies inside the stage there is nothing to extend, so
-// return without touching the framebuffer. That matters for memory: get_framebuffer() hands JS a wrapper
-// that keeps the offscreen framebuffer - and the texture it renders into - alive until the JS garbage
-// collector runs. While a window is being resized ClutterOffscreenEffect makes a new texture every frame,
-// and each one stayed pinned in VRAM by its wrapper until the next GC, so VRAM climbed during the resize
-// and only fell some time after it stopped.
-function extendOffscreenViewport(paintContext, actor = null) {
+// effect: when its texture fits in the viewport there is nothing to extend, so return without touching the
+// framebuffer. That matters for memory: get_framebuffer() hands JS a wrapper that keeps the offscreen
+// framebuffer - and the texture it renders into - alive until the JS garbage collector runs. While a window
+// is being resized ClutterOffscreenEffect makes a new texture every frame, and each one stays pinned in VRAM
+// by its wrapper until the next GC. When neither the size nor the actor has changed (see _noteSetActor() in
+// effect_base.js) it is the same framebuffer as last time, so nothing new is pinned and no collection is
+// needed: without that check, a video playing in such a window would force a full collection every
+// FB_GC_MAX_DELAY_MS for as long as it played.
+function extendOffscreenViewport(paintContext, effect) {
     try {
-        if (actor && actorInsideStage(actor))
+        let actor = effect.get_actor();
+        if (actor && textureFitsStage(actor)) {
+            if (effect._fbWidth) {
+                // It didn't fit last time, so the bigger framebuffer it had may still be pinned
+                effect._fbWidth = effect._fbHeight = 0;
+                scheduleFramebufferGC();
+            }
             return;
+        }
         let fb = paintContext.get_framebuffer();
-        scheduleFramebufferGC();
+        let fbWidth = fb.get_width(), fbHeight = fb.get_height();
+        if (effect._fbWidth !== fbWidth || effect._fbHeight !== fbHeight) {
+            effect._fbWidth = fbWidth;
+            effect._fbHeight = fbHeight;
+            scheduleFramebufferGC();
+        }
         let [vx, vy, vw, vh] = fb.get_viewport4fv();
         if (!(vw > 0 && vh > 0))
             return;
-        let ex = viewportExtension(vx, vw, fb.get_width());
-        let ey = viewportExtension(vy, vh, fb.get_height());
+        let ex = viewportExtension(vx, vw, fbWidth);
+        let ey = viewportExtension(vy, vh, fbHeight);
         if (ex === 0 && ey === 0)
             return;
         let newWidth = vw + 2 * ex, newHeight = vh + 2 * ey;
@@ -401,7 +413,7 @@ var CornerEffect = (typeof global === 'undefined') ?
         vfunc_pre_paint(paintContext) {
             if (!super.vfunc_pre_paint(paintContext))
                 return false;
-            extendOffscreenViewport(paintContext, this.get_actor());
+            extendOffscreenViewport(paintContext, this);
             return true;
         }
 
@@ -485,7 +497,7 @@ var ShadowEffect = (typeof global === 'undefined') ? null :
         vfunc_pre_paint(paintContext) {
             if (!super.vfunc_pre_paint(paintContext))
                 return false;
-            extendOffscreenViewport(paintContext, this.get_actor());
+            extendOffscreenViewport(paintContext, this);
             return true;
         }
 

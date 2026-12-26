@@ -300,6 +300,65 @@ def _patch_list_widget():
 _patch_list_widget()
 
 
+# ------------------------------------------------------------------------------------------------
+# "Pick a window" button in the toolbar of the application lists
+#
+# The settings schema can't add buttons to a list's toolbar, so this patches the list widget again.
+# It is kept apart from the colour column block above because that block is shared with BlurCinnamon.
+# ------------------------------------------------------------------------------------------------
+
+# The lists that get the button: list setting key -> (callback in extension.js, tooltip)
+PICK_BUTTONS = {
+   "windows-inclusion-list": ("on_pick_application_window",
+      _("Click this, then click any window to add its application to the inclusion list. Press Esc or right-click to cancel.")),
+   "windows-exclusion-list": ("on_pick_application_window",
+      _("Click this, then click any window to add its application to the exclusion list. Press Esc or right-click to cancel.")),
+   "border-app-list": ("on_pick_border_window",
+      _("Click this, then click any window to add its application to the application border list. Press Esc or right-click to cancel."))
+}
+
+def _on_pick_button_clicked(button, callback):
+   # The same D-Bus call that xlet-settings makes for a "button" setting. xlet-settings runs as the main
+   # script and sets "proxy" once it's connected. An extension's instance id is the same as its UUID.
+   proxy = getattr(sys.modules["__main__"], "proxy", None)
+   if proxy:
+      proxy.activateCallback("(sss)", callback, UUID, UUID)
+
+def _patch_list_pick_button():
+   for module in _loaded_modules("bin.TreeListWidgets", "TreeListWidgets"):
+      List = module.List
+      if getattr(List, "pick_button_patched", False):
+         continue
+
+      def patched_init(self, *args, _original_init=List.__init__, **kwargs):
+         _original_init(self, *args, **kwargs)
+         key = getattr(self, "key", None)
+         if key not in PICK_BUTTONS:
+            return
+         callback, tooltip = PICK_BUTTONS[key]
+         add_button = getattr(self, "add_button", None)
+         toolbar = add_button.get_parent() if add_button else None
+         if toolbar is None:
+            print(f"{UUID}: unexpected list toolbar layout, the window picker button is not available")
+            return
+         self.pick_button = Gtk.ToolButton()
+         self.pick_button.set_icon_name("find-location-symbolic")
+         # In this toolbar style only "important" buttons show their label, the stock ones stay icon only
+         self.pick_button.set_label(_("Pick a window to add…"))
+         self.pick_button.set_is_important(True)
+         toolbar.set_style(Gtk.ToolbarStyle.BOTH_HORIZ)
+         self.pick_button.set_tooltip_text(tooltip)
+         self.pick_button.connect("clicked", _on_pick_button_clicked, callback)
+         # A small gap (no line) to set it apart from the stock buttons
+         toolbar.insert(Gtk.SeparatorToolItem(draw=False), -1)
+         toolbar.insert(self.pick_button, -1)
+
+      List.__init__ = patched_init
+      List.pick_button_patched = True
+
+_patch_list_pick_button()
+
+
 # Dependency strings with "&" (and) and "|" (or), copied from Blur Cinnamon
 OPERATIONS = ['<=', '>=', '<', '>', '!=', '=']
 

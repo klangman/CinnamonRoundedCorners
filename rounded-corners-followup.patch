@@ -1,0 +1,80 @@
+--- a/RoundedCorners@klangman/6.0/extension.js
++++ b/RoundedCorners@klangman/6.0/extension.js
+@@ -1061,8 +1061,13 @@
+          shadowActor.set_background_color(new Clutter.Color({ red: 0, green: 0, blue: 0, alpha: 255 }));
+          let shadowEffect = CornerEffect.acquireShadowEffect(this.metaData.uuid);
+          shadowActor.add_effect_with_name( SHADOW_EFFECT_NAME, shadowEffect );
+-         if (INHIBIT_SCANOUT)
+-            Meta.disable_unredirect_for_display(global.display);   // see INHIBIT_SCANOUT
++         if (INHIBIT_SCANOUT) {
++            // Counted by Muffin: this releases only this window's hold, and scanout stays blocked until
++            // every rounded window has released its own. The actor is destroyed by _unroundWindow(), or
++            // along with the window actor.
++            Meta.disable_unredirect_for_display(global.display);
++            shadowActor.connect("destroy", () => Meta.enable_unredirect_for_display(global.display));
++         }
+          compositor.insert_child_at_index(shadowActor, 0);
+ 
+          // Turn off Muffin's shadow for this window: it doesn't follow the rounded
+@@ -1355,8 +1360,6 @@
+          data.effect = data.shadowEffect = null;
+          if (data.shadowActor)
+             data.shadowActor.destroy();
+-         if (INHIBIT_SCANOUT)
+-            Meta.enable_unredirect_for_display(global.display);
+          // Give the window its Muffin shadow back
+          if (data.oldShadowMode !== null && "shadow_mode" in compositor)
+             compositor.shadow_mode = data.oldShadowMode;
+--- a/RoundedCorners@klangman/6.0/corner.js
++++ b/RoundedCorners@klangman/6.0/corner.js
+@@ -110,8 +110,9 @@
+ 
+ // True if the actor's offscreen texture fits in the stage-sized viewport ClutterOffscreenEffect sets up, in
+ // which case extendOffscreenViewport() has nothing to do. Only the size matters, not where the actor is on
+-// the stage: the offscreen paint is always translated to the texture's own origin and the viewport always
+-// starts at 0, 0. The slack is more than the padding Clutter adds to the texture (see fboGeometry()).
++// the stage: the offscreen paint is always translated to the texture's own origin, and the viewport starts
++// at 0, 0 (Muffin 6.7.1+) or at the padding, 2px or so in (older ones). The slack is more than the padding
++// Clutter adds to the texture (see fboGeometry()).
+ const TEXTURE_PADDING_SLACK = 8;
+ function textureFitsStage(actor) {
+     let stage = actor.get_stage();
+@@ -122,14 +123,21 @@
+ // framebuffer. That matters for memory: get_framebuffer() hands JS a wrapper that keeps the offscreen
+ // framebuffer - and the texture it renders into - alive until the JS garbage collector runs. While a window
+ // is being resized ClutterOffscreenEffect makes a new texture every frame, and each one stays pinned in VRAM
+-// by its wrapper until the next GC. When the size hasn't changed it is the same framebuffer as last time, so
+-// nothing new is pinned and no collection is needed: without that check, a video playing in such a window
+-// would force a full collection every FB_GC_MAX_DELAY_MS for as long as it played.
++// by its wrapper until the next GC. When neither the size nor the actor has changed (see _noteSetActor() in
++// effect_base.js) it is the same framebuffer as last time, so nothing new is pinned and no collection is
++// needed: without that check, a video playing in such a window would force a full collection every
++// FB_GC_MAX_DELAY_MS for as long as it played.
+ function extendOffscreenViewport(paintContext, effect) {
+     try {
+         let actor = effect.get_actor();
+-        if (actor && textureFitsStage(actor))
++        if (actor && textureFitsStage(actor)) {
++            if (effect._fbWidth) {
++                // It didn't fit last time, so the bigger framebuffer it had may still be pinned
++                effect._fbWidth = effect._fbHeight = 0;
++                scheduleFramebufferGC();
++            }
+             return;
++        }
+         let fb = paintContext.get_framebuffer();
+         let fbWidth = fb.get_width(), fbHeight = fb.get_height();
+         if (effect._fbWidth !== fbWidth || effect._fbHeight !== fbHeight) {
+--- a/RoundedCorners@klangman/6.0/effect_base.js
++++ b/RoundedCorners@klangman/6.0/effect_base.js
+@@ -74,6 +74,10 @@
+     if (effect._effect_base_attached && effect.get_actor() === null)
+         effect._effect_base_orphaned = true;
+     effect._effect_base_attached = !!actor;
++    // ClutterOffscreenEffect drops its framebuffer here and makes a new one at the next paint, even at the
++    // same size. Match no size, so that extendOffscreenViewport() (corner.js) sees it as a new one.
++    if (effect._fbWidth)
++        effect._fbWidth = -1;
+ }
+ 
+ // True if the effect's actor was destroyed while the effect was attached to it
